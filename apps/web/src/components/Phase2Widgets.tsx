@@ -18,7 +18,11 @@ export function MedicalProfileWidget({ token, studentId }: WidgetProps) {
   const [immunizations, setImmunizations] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (studentId) fetchHealthData();
+    if (studentId) {
+      fetchHealthData();
+    } else {
+      setLoading(false);
+    }
   }, [studentId]);
 
   const fetchHealthData = async () => {
@@ -28,11 +32,13 @@ export function MedicalProfileWidget({ token, studentId }: WidgetProps) {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data !== 'object') return;
       setAllergies(data.allergies || '');
       setMedicalHistory(data.medicalHistory || '');
       try {
-        setImmunizations(JSON.parse(data.immunizationChecks || '{}'));
+        const parsed = JSON.parse(data.immunizationChecks || '{}');
+        setImmunizations(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
       } catch {
         setImmunizations({});
       }
@@ -201,7 +207,8 @@ export function TeacherRequisitionWidget({ token }: WidgetProps) {
       const res = await fetch('/api/logistics/requisitions', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json();
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
       if (Array.isArray(data)) setRequisitions(data);
     } catch (err) {
       console.error(err);
@@ -227,6 +234,9 @@ export function TeacherRequisitionWidget({ token }: WidgetProps) {
         setQuantity('1');
         setCost('');
         fetchRequisitions();
+      } else {
+        const errData = await res.json().catch(() => null);
+        alert(errData?.error || `Failed to create requisition (HTTP ${res.status})`);
       }
     } catch (err) {
       alert('Error creating requisition: ' + err);
@@ -338,7 +348,8 @@ export function AdminRequisitionsWidget({ token }: WidgetProps) {
       const res = await fetch('/api/logistics/requisitions', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json();
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
       if (Array.isArray(data)) setRequisitions(data);
     } catch (err) {
       console.error(err);
@@ -357,6 +368,9 @@ export function AdminRequisitionsWidget({ token }: WidgetProps) {
       });
       if (res.ok) {
         fetchRequisitions();
+      } else {
+        const errData = await res.json().catch(() => null);
+        alert(errData?.error || `Failed to update status (HTTP ${res.status})`);
       }
     } catch (err) {
       alert('Error updating status: ' + err);
@@ -472,6 +486,9 @@ export function ProfessionalDevelopmentWidget({ token, teacherId }: WidgetProps)
         setCredits('2');
         setCompletionDate('');
         fetchCredits();
+      } else {
+        const errData = await res.json().catch(() => null);
+        alert(errData?.error || `Failed to log training credit (HTTP ${res.status})`);
       }
     } catch (err) {
       alert('Error logging training credit: ' + err);
