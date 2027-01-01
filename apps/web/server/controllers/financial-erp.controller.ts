@@ -7,19 +7,35 @@ export async function createFeeInvoice(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
 
-  const { studentId, tuition, transport, cafeteria, description } = req.body;
-  if (!studentId || !tuition) return res.status(400).json({ error: 'Student ID and Tuition fee amount are required' });
+  const { studentId, tuition, transport, cafeteria, description } = req.body ?? {};
+  if (typeof studentId !== 'string' || !studentId.trim() || tuition === undefined || tuition === null) {
+    return res.status(400).json({ error: 'Student ID and Tuition fee amount are required' });
+  }
+
+  const parsedTuition = typeof tuition === 'boolean' ? Number.NaN : Number(tuition);
+  const parsedTransport = transport === undefined || transport === null || transport === '' ? 0 : (typeof transport === 'boolean' ? Number.NaN : Number(transport));
+  const parsedCafeteria = cafeteria === undefined || cafeteria === null || cafeteria === '' ? 0 : (typeof cafeteria === 'boolean' ? Number.NaN : Number(cafeteria));
+
+  if (!Number.isFinite(parsedTuition) || parsedTuition <= 0) {
+    return res.status(400).json({ error: 'Tuition fee must be a positive finite number' });
+  }
+  if (!Number.isFinite(parsedTransport) || parsedTransport < 0 || !Number.isFinite(parsedCafeteria) || parsedCafeteria < 0) {
+    return res.status(400).json({ error: 'Transport and cafeteria amounts must be non-negative finite numbers' });
+  }
 
   try {
-    const totalAmount = parseFloat(tuition) + (parseFloat(transport) || 0) + (parseFloat(cafeteria) || 0);
+    const student = await prisma.studentProfile.findUnique({ where: { id: studentId.trim() } });
+    if (!student) return res.status(404).json({ error: 'Student profile not found' });
+
+    const totalAmount = Math.round((parsedTuition + parsedTransport + parsedCafeteria) * 100) / 100;
 
     const invoice = await prisma.feeInvoice.create({
       data: {
-        studentId,
+        studentId: student.id,
         amount: totalAmount,
         dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // due in 30 days
         status: 'UNPAID',
-        description: description || 'Consolidated Fees Statement (Tuition, Transit, Cafeteria)',
+        description: (typeof description === 'string' && description.trim()) ? description.trim() : 'Consolidated Fees Statement (Tuition, Transit, Cafeteria)',
       }
     });
 
@@ -109,17 +125,22 @@ export async function getAssetInventory(req: AuthRequest, res: Response) {
 
 // --- Vendor Bidding & Procurement ---
 export async function submitProcurementQuote(req: Request, res: Response) {
-  const { vendorName, particulars, amount } = req.body;
-  if (!vendorName || !particulars || !amount) {
+  const { vendorName, particulars, amount } = req.body ?? {};
+  if (typeof vendorName !== 'string' || !vendorName.trim() || typeof particulars !== 'string' || !particulars.trim() || amount === undefined || amount === null) {
     return res.status(400).json({ error: 'Missing quotation details' });
+  }
+
+  const parsedAmount = typeof amount === 'boolean' ? Number.NaN : Number(amount);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    return res.status(400).json({ error: 'Quotation amount must be a positive finite number' });
   }
 
   try {
     const quote = await prisma.procurementQuote.create({
       data: {
-        vendorName,
-        particulars,
-        amount: parseFloat(amount),
+        vendorName: vendorName.trim(),
+        particulars: particulars.trim(),
+        amount: Math.round(parsedAmount * 100) / 100,
         status: 'PENDING',
       }
     });
@@ -130,6 +151,9 @@ export async function submitProcurementQuote(req: Request, res: Response) {
 }
 
 export async function getProcurementQuotes(req: AuthRequest, res: Response) {
+  const user = req.user;
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin permission required' });
+
   try {
     const list = await prisma.procurementQuote.findMany({
       orderBy: { createdAt: 'desc' }
@@ -145,9 +169,15 @@ export async function updateQuoteStatus(req: AuthRequest, res: Response) {
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin permission required' });
 
   const { id } = req.params;
-  const { status } = req.body; // APPROVED or REJECTED
+  const { status } = req.body ?? {}; // APPROVED or REJECTED
+  if (status !== 'APPROVED' && status !== 'REJECTED') {
+    return res.status(400).json({ error: 'status must be APPROVED or REJECTED' });
+  }
 
   try {
+    const existing = await prisma.procurementQuote.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'Procurement quote not found' });
+
     const quote = await prisma.procurementQuote.update({
       where: { id },
       data: { status }
