@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 
 interface AIDirectorConsoleProps {
   token: string;
@@ -15,14 +15,33 @@ export function AIDirectorConsole({ token }: AIDirectorConsoleProps) {
   const [executing, setExecuting] = useState(false);
   const [auditing, setAuditing] = useState(false);
   const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
 
   const startVoiceDictation = () => {
+    if (listening && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+      return;
+    }
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
       alert('Speech recognition is not supported in this browser.');
       return;
     }
     const recognition = new SpeechRecognition();
+    recognitionRef.current = recognition;
     recognition.continuous = false;
     recognition.lang = 'en-US';
     recognition.interimResults = false;
@@ -33,21 +52,30 @@ export function AIDirectorConsole({ token }: AIDirectorConsoleProps) {
     };
 
     recognition.onresult = (event: any) => {
-      const resultText = event.results[0][0].transcript;
+      const resultText = event?.results?.[0]?.[0]?.transcript;
+      if (!resultText) return;
       setCommandInput(resultText);
       appendLogs([`[Speech Recognizer] Translated: "${resultText}"`]);
     };
 
     recognition.onerror = () => {
       setListening(false);
+      recognitionRef.current = null;
       appendLogs(['[Speech Recognizer] Speech recognition session ended with error/silence.']);
     };
 
     recognition.onend = () => {
       setListening(false);
+      recognitionRef.current = null;
     };
 
-    recognition.start();
+    try {
+      recognition.start();
+    } catch (err: any) {
+      setListening(false);
+      recognitionRef.current = null;
+      appendLogs([`❌ Speech recognition failed to start: ${err?.message || 'Unavailable'}`]);
+    }
   };
 
   const [toggles, setToggles] = useState({
@@ -79,10 +107,11 @@ export function AIDirectorConsole({ token }: AIDirectorConsoleProps) {
         },
         body: JSON.stringify({ command: cmd })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || data?.detail || `Execution failed (HTTP ${res.status})`);
 
-      appendLogs(data.trace.map((t: string) => `✔️ ${t}`));
+      const traceLines = Array.isArray(data?.trace) ? data.trace : [];
+      appendLogs(traceLines.map((t: string) => `✔️ ${t}`));
     } catch (err: any) {
       appendLogs([`❌ Execution failed: ${err.message}`]);
     } finally {
@@ -99,10 +128,11 @@ export function AIDirectorConsole({ token }: AIDirectorConsoleProps) {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || data?.detail || `Telemetry audit failed (HTTP ${res.status})`);
 
-      appendLogs(data.trace.map((t: string) => `⚡ ${t}`));
+      const traceLines = Array.isArray(data?.trace) ? data.trace : [];
+      appendLogs(traceLines.map((t: string) => `⚡ ${t}`));
       appendLogs(['[AI Director] Audit scan successfully completed. Registers synced.']);
     } catch (err: any) {
       appendLogs([`❌ Telemetry audit failed: ${err.message}`]);
