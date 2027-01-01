@@ -69,7 +69,7 @@ export function BillingInvoicingDeskWidget({ token }: WidgetProps) {
           description: description || undefined
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (res.ok) {
         setBillingMsg('✅ Invoice successfully generated and synchronized to parent ledger!');
         setTuition('');
@@ -77,7 +77,7 @@ export function BillingInvoicingDeskWidget({ token }: WidgetProps) {
         setCafeteria('');
         setDescription('');
       } else {
-        throw new Error(data.error);
+        throw new Error(data?.error || data?.detail || `Failed to generate invoice (HTTP ${res.status})`);
       }
     } catch (err: any) {
       setBillingMsg('❌ Error: ' + err.message);
@@ -105,13 +105,13 @@ export function BillingInvoicingDeskWidget({ token }: WidgetProps) {
           reason: waiverReason
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (res.ok) {
-        setWaiverMsg(`✅ Success: ${data.message}`);
+        setWaiverMsg(`✅ Success: ${data?.message || 'Waiver applied'}`);
         setWaiverAmount('');
         setWaiverReason('');
       } else {
-        throw new Error(data.error);
+        throw new Error(data?.error || data?.detail || `Failed to apply waiver (HTTP ${res.status})`);
       }
     } catch (err: any) {
       setWaiverMsg('❌ Error: ' + err.message);
