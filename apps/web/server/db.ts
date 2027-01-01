@@ -356,7 +356,10 @@ function buildModel(model: string, tableKey: string) {
         if ('increment' in value) values[key] = (current[key] ?? 0) + value.increment;
         else if ('decrement' in value) values[key] = (current[key] ?? 0) - value.decrement;
         else if ('multiply' in value) values[key] = (current[key] ?? 0) * value.multiply;
-        else if ('divide' in value) values[key] = (current[key] ?? 0) / value.divide;
+        else if ('divide' in value) {
+          if (value.divide === 0) throw new RangeError(`Cannot divide "${key}" by zero`);
+          values[key] = (current[key] ?? 0) / value.divide;
+        }
         else if ('set' in value) values[key] = value.set;
       }
     }
@@ -455,9 +458,23 @@ function buildModel(model: string, tableKey: string) {
 }
 
 type ModelClient = ReturnType<typeof buildModel>;
+type PrismaModels = { [K in keyof typeof MODEL_TABLES]: ModelClient };
+type PrismaClientShim = PrismaModels & {
+  $transaction: <T>(arg: Array<Promise<T>> | ((tx: PrismaClientShim) => Promise<T>)) => Promise<T[] | T>;
+};
 
-const prisma = Object.fromEntries(
+const models = Object.fromEntries(
   Object.entries(MODEL_TABLES).map(([model, tableKey]) => [model, buildModel(model, tableKey)]),
-) as { [K in keyof typeof MODEL_TABLES]: ModelClient };
+) as PrismaModels;
+
+const prisma: PrismaClientShim = {
+  ...models,
+  async $transaction<T>(arg: Array<Promise<T>> | ((tx: PrismaClientShim) => Promise<T>)) {
+    if (typeof arg === 'function') {
+      return arg(prisma);
+    }
+    return Promise.all(arg);
+  },
+};
 
 export default prisma;
