@@ -47,8 +47,9 @@ export function StudentDashboard({ token }: StudentDashboardProps) {
       const res = await fetch('/api/dashboard/stats', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const studentData = await res.json();
-      setData(studentData);
+      if (!res.ok) return;
+      const studentData = await res.json().catch(() => null);
+      if (studentData && typeof studentData === 'object') setData(studentData);
     } catch (err) {
       console.error(err);
     } finally {
@@ -61,8 +62,9 @@ export function StudentDashboard({ token }: StudentDashboardProps) {
       const res = await fetch('/api/enterprise/cafeteria', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const list = await res.json();
-      setPastOrders(list);
+      if (!res.ok) return;
+      const list = await res.json().catch(() => null);
+      if (Array.isArray(list)) setPastOrders(list);
     } catch (err) {
       console.error(err);
     }
@@ -360,10 +362,10 @@ export function StudentDashboard({ token }: StudentDashboardProps) {
                   </thead>
                   <tbody>
                     {marks.map((m: any) => {
-                      const rate = Math.round((m.score / m.maxScore) * 100);
+                      const rate = m.maxScore > 0 ? Math.round((m.score / m.maxScore) * 100) : 0;
                       return (
                         <tr key={m.id}>
-                          <td style={{ fontWeight: 600, color: 'var(--primary)' }}>{m.subject.name}</td>
+                          <td style={{ fontWeight: 600, color: 'var(--primary)' }}>{m.subject?.name || 'General'}</td>
                           <td><span className="badge badge-warning" style={{ fontSize: '0.75rem' }}>{m.examType}</span></td>
                           <td style={{ fontWeight: 600 }}>{m.score} / {m.maxScore}</td>
                           <td style={{ fontWeight: 700, color: rate >= 85 ? 'var(--success)' : 'var(--text-primary)' }}>{rate}%</td>
