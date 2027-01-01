@@ -9,9 +9,19 @@ export async function createStudentInvoice(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Access denied: Administrator credentials required' });
 
-  const { studentId, description, amount, dueDate } = req.body;
-  if (!studentId || !description || !amount) {
+  const { studentId, description, amount, dueDate } = req.body ?? {};
+  if (typeof studentId !== 'string' || typeof description !== 'string' || !studentId.trim() || !description.trim() || amount === undefined || amount === null) {
     return res.status(400).json({ error: 'studentId, description, and amount are required' });
+  }
+
+  const parsedAmount = typeof amount === 'boolean' ? Number.NaN : Number(amount);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    return res.status(400).json({ error: 'amount must be a positive finite number' });
+  }
+
+  const parsedDueDate = dueDate ? new Date(dueDate) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  if (Number.isNaN(parsedDueDate.getTime())) {
+    return res.status(400).json({ error: 'dueDate must be a valid date' });
   }
 
   try {
@@ -24,10 +34,10 @@ export async function createStudentInvoice(req: AuthRequest, res: Response) {
     const invoice = await prisma.feeInvoice.create({
       data: {
         studentId,
-        description,
-        amount: parseFloat(amount),
+        description: description.trim(),
+        amount: Math.round(parsedAmount * 100) / 100,
         status: 'UNPAID',
-        dueDate: dueDate ? new Date(dueDate) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // default 30 days
+        dueDate: parsedDueDate
       }
     });
 
@@ -53,13 +63,15 @@ export async function applyFeeWaiver(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Access denied: Administrator credentials required' });
 
-  const { studentId, amount, reason } = req.body;
-  if (!studentId || !amount || !reason) {
+  const { studentId, amount, reason } = req.body ?? {};
+  if (typeof studentId !== 'string' || typeof reason !== 'string' || !studentId.trim() || !reason.trim() || amount === undefined || amount === null) {
     return res.status(400).json({ error: 'studentId, amount, and reason are required' });
   }
 
-  const waiveVal = parseFloat(amount);
-  if (waiveVal <= 0) return res.status(400).json({ error: 'Waiver value must be positive' });
+  const waiveVal = typeof amount === 'boolean' ? Number.NaN : Number(amount);
+  if (!Number.isFinite(waiveVal) || waiveVal <= 0) {
+    return res.status(400).json({ error: 'Waiver value must be a positive finite number' });
+  }
 
   try {
     const student = await prisma.studentProfile.findUnique({
@@ -96,7 +108,7 @@ export async function applyFeeWaiver(req: AuthRequest, res: Response) {
         });
       } else {
         // Partially waive invoice
-        const nextAmount = inv.amount - remainingWaiver;
+        const nextAmount = Math.max(0, Math.round((inv.amount - remainingWaiver) * 100) / 100);
         remainingWaiver = 0;
         await prisma.feeInvoice.update({
           where: { id: inv.id },
@@ -106,18 +118,21 @@ export async function applyFeeWaiver(req: AuthRequest, res: Response) {
       waivedCount++;
     }
 
+    const appliedWaiver = Math.round((waiveVal - remainingWaiver) * 100) / 100;
+
     // Log to Audit trail
     await prisma.auditLog.create({
       data: {
         action: 'FEE_WAIVER_APPLIED',
         performedBy: user.email,
-        details: `Waived $${waiveVal} for student ${student.user.name}. Reason: "${reason}". Applied to ${waivedCount} billings.`
+        details: `Waived $${appliedWaiver} for student ${student.user.name}. Reason: "${reason}". Applied to ${waivedCount} billings.`
       }
     });
 
     return res.json({
       success: true,
-      message: `Successfully applied $${waiveVal} fee waiver. Oldest outstanding invoices updated.`
+      appliedAmount: appliedWaiver,
+      message: `Successfully applied $${appliedWaiver} fee waiver. Oldest outstanding invoices updated.`
     });
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
