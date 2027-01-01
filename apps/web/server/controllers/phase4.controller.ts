@@ -22,11 +22,19 @@ export async function getQuizzes(req: AuthRequest, res: Response) {
       });
       return res.json(quizzes);
     } else {
-      // Student or parent gets all quizzes
+      // Student or parent gets all quizzes without plaintext answer keys
       const quizzes = await prisma.quiz.findMany({
         include: { questions: true }
       });
-      return res.json(quizzes);
+      const sanitized = user.role === 'ADMIN'
+        ? quizzes
+        : quizzes.map((quiz: any) => ({
+            ...quiz,
+            questions: Array.isArray(quiz.questions)
+              ? quiz.questions.map(({ answer: _answer, ...q }: any) => q)
+              : []
+          }));
+      return res.json(sanitized);
     }
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
@@ -37,9 +45,16 @@ export async function createQuiz(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'TEACHER') return res.status(403).json({ error: 'Only teachers can build quizzes' });
 
-  const { title, classId, questions } = req.body; // questions: Array of { question, options: string[], answer }
-  if (!title || !classId || !Array.isArray(questions)) {
-    return res.status(400).json({ error: 'title, classId, and questions array are required' });
+  const { title, classId, questions } = req.body ?? {}; // questions: Array of { question, options: string[], answer }
+  if (typeof title !== 'string' || !title.trim() || typeof classId !== 'string' || !classId.trim() || !Array.isArray(questions) || questions.length === 0) {
+    return res.status(400).json({ error: 'title, classId, and a non-empty questions array are required' });
+  }
+
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
+    if (!q || typeof q.question !== 'string' || !q.question.trim() || !Array.isArray(q.options) || q.options.length === 0 || typeof q.answer !== 'string' || !q.answer.trim()) {
+      return res.status(400).json({ error: `Invalid question at index ${i}: question, non-empty options array, and answer are required` });
+    }
   }
 
   try {
@@ -85,9 +100,11 @@ export async function submitQuizAnswers(req: AuthRequest, res: Response) {
   if (!user || user.role !== 'STUDENT') return res.status(403).json({ error: 'Only students can submit answers' });
 
   const { id } = req.params; // Quiz ID
-  const { submissions } = req.body; // submissions: Record<questionId, selectedOptionString>
+  const { submissions } = req.body ?? {}; // submissions: Record<questionId, selectedOptionString>
 
-  if (!submissions) return res.status(400).json({ error: 'submissions answers object is required' });
+  if (!submissions || typeof submissions !== 'object' || Array.isArray(submissions)) {
+    return res.status(400).json({ error: 'submissions answers object is required' });
+  }
 
   try {
     const student = await prisma.studentProfile.findUnique({
@@ -115,7 +132,10 @@ export async function submitQuizAnswers(req: AuthRequest, res: Response) {
 
     // Dynamic subject fetch to register mark record
     const subject = await prisma.subject.findFirst();
-    const subjectId = subject ? subject.id : 'default-subject';
+    if (!subject) {
+      return res.status(400).json({ error: 'No academic subject configured to record quiz mark' });
+    }
+    const subjectId = subject.id;
 
     // Log mark in academic mark ledger
     await prisma.mark.create({
@@ -231,18 +251,20 @@ export async function returnBook(req: AuthRequest, res: Response) {
   if (!checkoutId) return res.status(400).json({ error: 'checkoutId is required' });
 
   try {
+    const student = await prisma.studentProfile.findUnique({
+      where: { userId: user.id }
+    });
+    if (!student) return res.status(404).json({ error: 'Student profile not found' });
+
     const log = await prisma.bookCheckout.findUnique({
       where: { id: checkoutId }
     });
     if (!log) return res.status(404).json({ error: 'Checkout log not found' });
-
-    // Increment quantity
-    const book = await prisma.book.findUnique({ where: { id: log.bookId } });
-    if (book) {
-      await prisma.book.update({
-        where: { id: log.bookId },
-        data: { quantity: book.quantity + 1 }
-      });
+    if (log.studentId !== student.id) {
+      return res.status(403).json({ error: 'Forbidden: You can only return your own checked out books' });
+    }
+    if (log.status === 'RETURNED') {
+      return res.status(409).json({ error: 'This book checkout has already been returned' });
     }
 
     const updatedLog = await prisma.bookCheckout.update({
@@ -252,6 +274,15 @@ export async function returnBook(req: AuthRequest, res: Response) {
         returnDate: new Date()
       }
     });
+
+    // Increment quantity only after marking checkout returned
+    const book = await prisma.book.findUnique({ where: { id: log.bookId } });
+    if (book) {
+      await prisma.book.update({
+        where: { id: log.bookId },
+        data: { quantity: book.quantity + 1 }
+      });
+    }
 
     return res.json({ success: true, checkout: updatedLog });
   } catch (error: any) {
