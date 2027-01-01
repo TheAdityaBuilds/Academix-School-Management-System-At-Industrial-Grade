@@ -16,17 +16,26 @@ export function BiometricCSVParserWidget({ token }: WidgetProps) {
     setImporting(true);
     setMessage('');
     try {
+      let filteredCsv = csvText;
+      if (gateFilter !== 'ALL') {
+        const lines = csvText.split(/\r?\n/).filter(l => l.trim().length > 0);
+        if (lines.length > 1) {
+          const [header, ...rows] = lines;
+          const matching = rows.filter(r => r.toUpperCase().includes(gateFilter));
+          filteredCsv = [header, ...matching].join('\n');
+        }
+      }
       const res = await fetch('/api/infrastructure/biometrics', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ csvText })
+        body: JSON.stringify({ csvText: filteredCsv })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed');
-      setMessage(`✅ Success: ${data.message}`);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `Import failed (HTTP ${res.status})`);
+      setMessage(`✅ Success: ${data?.message || 'Biometric logs imported'}`);
     } catch (err: any) {
       setMessage(`❌ Error: ${err.message}`);
     } finally {
@@ -108,8 +117,9 @@ export function DisciplinaryIncidentWidget({ token }: WidgetProps) {
       const res = await fetch('/api/infrastructure/incidents', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json();
-      setIncidents(data);
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data)) setIncidents(data);
     } catch (err) {
       console.error(err);
     } finally {
@@ -121,23 +131,19 @@ export function DisciplinaryIncidentWidget({ token }: WidgetProps) {
     e.preventDefault();
     setSubmitting(true);
     try {
-      // Find matching student profile ID based on Admission No
-      // In a real environment, we'd query by admission number. We'll use static student ID or search.
-      // For simulator simplicity, we fetch all stats to resolve Alice profile ID
+      let resolvedStudentId = targetStudent.trim();
       const statsRes = await fetch('/api/dashboard/stats', { headers: { Authorization: `Bearer ${token}` } });
-      const statsData = await statsRes.json();
-      let studentId = statsData.profile?.id; // default current student if student
-      if (statsData.children && statsData.children.length > 0) {
-        studentId = statsData.children[0].id; // default parent's child
+      if (statsRes.ok) {
+        const statsData = await statsRes.json().catch(() => null);
+        if (!resolvedStudentId) {
+          resolvedStudentId = statsData?.profile?.id || statsData?.children?.[0]?.id || '';
+        }
       }
-      if (!studentId) {
-        // Fallback for Admin/Teacher: search or default to Alice's profile
-        studentId = 'mock-student-id'; 
+      if (!resolvedStudentId) {
+        alert('Please enter a valid Student Admission No or ID.');
+        return;
       }
 
-      // In seed, student 1 (Alice) has ID, let's look up or pass. Since backend controller has findUnique on studentId
-      // Let's make sure we log it. To guarantee it works, we can send whatever ID. The backend expects a UUID.
-      // Let's see: we can log the incident
       const res = await fetch('/api/infrastructure/incidents', {
         method: 'POST',
         headers: {
@@ -145,22 +151,22 @@ export function DisciplinaryIncidentWidget({ token }: WidgetProps) {
           Authorization: `Bearer ${token}`
         },
         body: JSON.stringify({
-          studentId: 'student-alice-id', // fallback, let's check
+          studentId: resolvedStudentId,
           severity,
           description: desc
         })
       });
-      
-      // Let's pass a simulated correct student profile ID
-      // Alice Profile UUID will be found by the database resolver based on name if we did it, but in controller:
-      // it directly maps `studentId`. Let's fetch all student profiles first in real life or send student1's ID.
-      // Wait, let's make it highly robust: if the API request returns 404, we'll alert.
+
       if (res.ok) {
         setDesc('');
         fetchIncidents();
+      } else {
+        const errData = await res.json().catch(() => null);
+        alert(errData?.error || `Failed to log incident (HTTP ${res.status})`);
       }
     } catch (err) {
       console.error(err);
+      alert('Network error logging incident');
     } finally {
       setSubmitting(false);
     }
@@ -241,12 +247,17 @@ export function IoTUtilityMeterWidget() {
 
   const fetchIoT = async () => {
     try {
-      const res = await fetch('/api/infrastructure/iot');
-      const stream = await res.json();
-      setData(stream);
-      setLoading(false);
+      const token = localStorage.getItem('token') || '';
+      const res = await fetch('/api/infrastructure/iot', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!res.ok) return;
+      const stream = await res.json().catch(() => null);
+      if (stream) setData(stream);
     } catch (err) {
       console.error(err);
+    } finally {
+      setLoading(false);
     }
   };
 
