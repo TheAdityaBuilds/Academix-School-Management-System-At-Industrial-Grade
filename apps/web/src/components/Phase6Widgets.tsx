@@ -103,7 +103,8 @@ export function SubjectAveragesBarChart({ marks }: { marks: any[] }) {
   const subjectMap: Record<string, { total: number; count: number }> = {};
   marks.forEach(m => {
     const subName = m.subject?.name || 'Default';
-    const rate = (m.score / m.maxScore) * 100;
+    const rawRate = m.maxScore > 0 ? (m.score / m.maxScore) * 100 : 0;
+    const rate = Math.max(0, Math.min(100, Number.isFinite(rawRate) ? rawRate : 0));
     if (!subjectMap[subName]) {
       subjectMap[subName] = { total: 0, count: 0 };
     }
