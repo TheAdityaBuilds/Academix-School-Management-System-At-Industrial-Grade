@@ -4,12 +4,23 @@ interface AppStoreHubProps {
   token: string;
 }
 
-function safeParseJson<T>(raw: string | undefined | null, fallback: T): T {
-  if (!raw) return fallback;
+function safeParseArray<T>(raw: string | undefined | null): T[] {
+  if (!raw) return [];
   try {
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
-    return fallback;
+    return [];
+  }
+}
+
+function safeParseObject(raw: string | undefined | null): Record<string, any> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
   }
 }
 
@@ -58,7 +69,12 @@ export function AppStoreHub({ token }: AppStoreHubProps) {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` }
       });
-      if (res.ok) fetchPackages();
+      if (res.ok) {
+        fetchPackages();
+      } else {
+        const err = await res.json().catch(() => null);
+        setCompilationSuccess(`❌ Install failed: ${err?.error || `HTTP ${res.status}`}`);
+      }
     } catch (err) {
       console.error(err);
     }
@@ -70,7 +86,12 @@ export function AppStoreHub({ token }: AppStoreHubProps) {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` }
       });
-      if (res.ok) fetchPackages();
+      if (res.ok) {
+        fetchPackages();
+      } else {
+        const err = await res.json().catch(() => null);
+        setCompilationSuccess(`❌ Uninstall failed: ${err?.error || `HTTP ${res.status}`}`);
+      }
     } catch (err) {
       console.error(err);
     }
@@ -90,10 +111,10 @@ export function AppStoreHub({ token }: AppStoreHubProps) {
         },
         body: JSON.stringify({ prompt: promptInput })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || data?.detail || 'Compilation failed');
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || data?.detail || `Compilation failed (HTTP ${res.status})`);
 
-      setCompilationSuccess(`🎉 Feature compiled and installed: "${data.name}"!`);
+      setCompilationSuccess(`🎉 Feature compiled and installed: "${data?.name || 'Module'}"!`);
       setPromptInput('');
       fetchPackages();
     } catch (err: any) {
@@ -106,13 +127,8 @@ export function AppStoreHub({ token }: AppStoreHubProps) {
   const openSandbox = (pkg: any) => {
     setActiveSandboxPkg(pkg);
     setSandboxMessage('');
-    // Load existing config if available
     if (pkg.instances && pkg.instances.length > 0) {
-      try {
-        setSandboxConfig(JSON.parse(pkg.instances[0].configData));
-      } catch {
-        setSandboxConfig({});
-      }
+      setSandboxConfig(safeParseObject(pkg.instances[0].configData));
     } else {
       setSandboxConfig({});
     }
@@ -156,10 +172,11 @@ export function AppStoreHub({ token }: AppStoreHubProps) {
   // Derived filters
   const categories = ['ALL', 'ACADEMIC', 'ERP', 'LOGISTICS', 'COMMS'];
   
+  const normalizedQuery = searchQuery.toLowerCase();
   const filteredPackages = packages.filter(pkg => {
     const matchesCategory = activeCategory === 'ALL' || pkg.category === activeCategory;
-    const matchesSearch = pkg.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          pkg.description.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesSearch = (pkg.name || '').toLowerCase().includes(normalizedQuery) ||
+                          (pkg.description || '').toLowerCase().includes(normalizedQuery);
     return matchesCategory && matchesSearch;
   });
 
@@ -308,7 +325,7 @@ export function AppStoreHub({ token }: AppStoreHubProps) {
 
             <form onSubmit={handleSaveSandboxConfig}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginBottom: '1.5rem' }}>
-                {safeParseJson<any[]>(activeSandboxPkg.configSchema, []).map((field: any) => (
+                {safeParseArray<any>(activeSandboxPkg.configSchema).map((field: any) => (
                   <div key={field.name} className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label" style={{ fontSize: '0.8rem' }}>{field.label}</label>
                     <input
@@ -334,7 +351,7 @@ export function AppStoreHub({ token }: AppStoreHubProps) {
               <div style={{ marginTop: '1.5rem', background: 'rgba(0,0,0,0.4)', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
                 <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'block', textTransform: 'uppercase', marginBottom: '0.4rem' }}>🏃 Telemetry Signal Feed</span>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.75rem' }}>
-                  {Object.entries(safeParseJson<Record<string, any>>(activeSandboxPkg.instances[0].configData, {})).map(([k, v]: any) => (
+                  {Object.entries(safeParseObject(activeSandboxPkg.instances[0].configData)).map(([k, v]: any) => (
                     <div key={k} style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--text-secondary)' }}>{k}:</span>
                       <strong style={{ color: 'var(--success)' }}>{v}</strong>
