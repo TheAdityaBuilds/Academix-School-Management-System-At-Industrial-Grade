@@ -7,8 +7,6 @@ interface EnterpriseSuiteModalProps {
 }
 
 export function EnterpriseSuiteModal({ isOpen, onClose, userRole = 'ADMIN' }: EnterpriseSuiteModalProps) {
-  if (!isOpen) return null;
-
   const [activeFeature, setActiveFeature] = useState<
     'curriculum' | 'proctor' | 'stripe' | 'fleet' | 'webrtc' | 'clinic'
   >('curriculum');
@@ -103,7 +101,7 @@ export function EnterpriseSuiteModal({ isOpen, onClose, userRole = 'ADMIN' }: En
 
   // Canvas facial landmark wireframe animation for anti-cheat
   useEffect(() => {
-    if (!proctorActive) return;
+    if (!isOpen || !proctorActive || activeFeature !== 'proctor') return;
     const canvas = videoCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -165,7 +163,7 @@ export function EnterpriseSuiteModal({ isOpen, onClose, userRole = 'ADMIN' }: En
       cancelAnimationFrame(animId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [proctorActive, examSubmitted]);
+  }, [isOpen, proctorActive, examSubmitted, activeFeature]);
 
   // ==========================================
   // 3. STRIPE CHECKOUT & RECEIPT STATES
@@ -176,10 +174,24 @@ export function EnterpriseSuiteModal({ isOpen, onClose, userRole = 'ADMIN' }: En
   const [cardNumber, setCardNumber] = useState('4242 •••• •••• 4242');
   const [payingState, setPayingState] = useState(false);
   const [receiptObject, setReceiptObject] = useState<any>(null);
+  const paymentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (paymentTimerRef.current) {
+        clearTimeout(paymentTimerRef.current);
+        paymentTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleProcessPayment = () => {
+    if (paymentTimerRef.current) {
+      clearTimeout(paymentTimerRef.current);
+    }
     setPayingState(true);
-    setTimeout(() => {
+    paymentTimerRef.current = setTimeout(() => {
+      paymentTimerRef.current = null;
       setPayingState(false);
       const txn = `TXN-STRP-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
       setReceiptObject({
@@ -240,6 +252,8 @@ export function EnterpriseSuiteModal({ isOpen, onClose, userRole = 'ADMIN' }: En
   ]);
   const [counselorMsg, setCounselorMsg] = useState('');
   const [counselorBooked, setCounselorBooked] = useState(false);
+
+  if (!isOpen) return null;
 
   return (
     <div
@@ -637,7 +651,16 @@ export function EnterpriseSuiteModal({ isOpen, onClose, userRole = 'ADMIN' }: En
                   <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
                     Integrity Rating: <strong style={{ color: 'var(--success)' }}>{antiCheatScore}% Authentic</strong>. Your responses are committed to the grade ledger.
                   </p>
-                  <button className="btn btn-secondary" onClick={() => { setExamSubmitted(false); setProctorViolations([]); setAntiCheatScore(100); }}>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setExamSubmitted(false);
+                      setProctorViolations([]);
+                      setAntiCheatScore(100);
+                      setCurrentQuestionIdx(0);
+                      setSelectedExamAnswers({});
+                    }}
+                  >
                     Take Another Exam
                   </button>
                 </div>
