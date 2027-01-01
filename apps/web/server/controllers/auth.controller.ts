@@ -5,15 +5,16 @@ import prisma from '../db';
 import { JWT_SECRET } from '../middleware/auth';
 
 export async function login(req: Request, res: Response) {
-  const { email, password } = req.body;
+  const { email, password } = req.body ?? {};
 
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required' });
+  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+    return res.status(400).json({ error: 'Valid string email and password are required' });
   }
+  const normalizedEmail = email.trim();
 
   try {
     const user = await prisma.user.findUnique({
-      where: { email },
+      where: { email: normalizedEmail },
       include: {
         teacher: true,
         student: true,

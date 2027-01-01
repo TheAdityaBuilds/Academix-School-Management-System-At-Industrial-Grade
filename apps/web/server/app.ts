@@ -167,7 +167,7 @@ app.get('/api/infrastructure/biometrics', authenticate, getBiometricLogs);
 app.post('/api/infrastructure/incidents', authenticate, createDisciplinaryIncident);
 app.get('/api/infrastructure/incidents', authenticate, getDisciplinaryIncidents);
 app.patch('/api/infrastructure/incidents/:id', authenticate, updateIncidentStatus);
-app.get('/api/infrastructure/iot', getIoTMetersData);
+app.get('/api/infrastructure/iot', authenticate, getIoTMetersData);
 
 // Domain 4: Communications Extended Routes
 app.post('/api/comms/broadcast', authenticate, broadcastEmergency);
@@ -226,8 +226,14 @@ app.get('/api/notifications', authenticate, async (req: any, res) => {
 app.post('/api/notifications/:id/read', authenticate, async (req: any, res) => {
   const { id } = req.params;
   try {
+    const existing = await prisma.notification.findFirst({
+      where: { id, userId: req.user.id },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Notification not found' });
+    }
     const notif = await prisma.notification.update({
-      where: { id },
+      where: { id: existing.id },
       data: { isRead: true },
     });
     res.json(notif);
