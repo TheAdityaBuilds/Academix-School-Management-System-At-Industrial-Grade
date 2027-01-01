@@ -206,6 +206,12 @@ export function QuizTakerWidget({ token }: { token: string }) {
   // Timer states
   const [timeLeft, setTimeLeft] = useState(90);
   const timerRef = useRef<any>(null);
+  const answersRef = useRef<Record<string, string>>({});
+  const autoSubmittedRef = useRef(false);
+
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
 
   useEffect(() => {
     fetchQuizzes();
@@ -217,12 +223,12 @@ export function QuizTakerWidget({ token }: { token: string }) {
   // Timer tick down effect
   useEffect(() => {
     if (activeQuiz && !result) {
+      autoSubmittedRef.current = false;
       setTimeLeft(90);
       timerRef.current = setInterval(() => {
         setTimeLeft(prev => {
           if (prev <= 1) {
             clearInterval(timerRef.current);
-            autoSubmitQuiz();
             return 0;
           }
           return prev - 1;
@@ -234,13 +240,21 @@ export function QuizTakerWidget({ token }: { token: string }) {
     };
   }, [activeQuiz, result]);
 
+  useEffect(() => {
+    if (activeQuiz && !result && timeLeft === 0 && !autoSubmittedRef.current) {
+      autoSubmittedRef.current = true;
+      handleSubmit(answersRef.current);
+    }
+  }, [timeLeft, activeQuiz, result]);
+
   const fetchQuizzes = async () => {
     try {
       setLoading(true);
       const res = await fetch('/api/academics/quizzes', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json();
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
       if (Array.isArray(data)) setQuizzes(data);
     } catch (err) {
       console.error(err);
@@ -256,11 +270,12 @@ export function QuizTakerWidget({ token }: { token: string }) {
     }));
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (submissionOverride?: Record<string, string>) => {
     if (!activeQuiz) return;
     setSubmitting(true);
     setResult(null);
     if (timerRef.current) clearInterval(timerRef.current);
+    const payload = submissionOverride ?? answersRef.current;
 
     try {
       const res = await fetch(`/api/academics/quizzes/${activeQuiz.id}/submit`, {
@@ -269,23 +284,19 @@ export function QuizTakerWidget({ token }: { token: string }) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ submissions: answers })
+        body: JSON.stringify({ submissions: payload })
       });
-      const data = await res.json();
-      if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
         setResult(data);
       } else {
-        alert(data.error);
+        alert(data?.error || `Failed to submit quiz (HTTP ${res.status})`);
       }
     } catch (err) {
       alert('Error submitting answers: ' + err);
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const autoSubmitQuiz = () => {
-    handleSubmit();
   };
 
   if (loading) return <div style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>Loading active quizzes...</div>;
@@ -349,10 +360,15 @@ export function QuizTakerWidget({ token }: { token: string }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
               {activeQuiz.questions?.map((q: any, idx: number) => {
                 let options: string[] = [];
-                try {
-                  options = JSON.parse(q.options);
-                } catch {
-                  options = [];
+                if (Array.isArray(q.options)) {
+                  options = q.options;
+                } else {
+                  try {
+                    const parsed = JSON.parse(q.options);
+                    options = Array.isArray(parsed) ? parsed : [];
+                  } catch {
+                    options = [];
+                  }
                 }
                 return (
                   <div key={q.id} style={{ background: 'rgba(2, 6, 23, 0.2)', padding: '1rem', border: '1px solid var(--border-color)', borderRadius: '6px' }}>
@@ -375,7 +391,7 @@ export function QuizTakerWidget({ token }: { token: string }) {
                 );
               })}
 
-              <button className="btn btn-success" style={{ width: '100%', padding: '0.6rem', fontWeight: 600 }} onClick={handleSubmit} disabled={submitting}>
+              <button className="btn btn-success" style={{ width: '100%', padding: '0.6rem', fontWeight: 600 }} onClick={() => handleSubmit()} disabled={submitting}>
                 {submitting ? 'Grading Answers...' : 'Submit Assessment Answers'}
               </button>
             </div>
@@ -408,9 +424,12 @@ export function LibraryCatalogWidget({ token }: { token: string }) {
       const res = await fetch('/api/library/books', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json();
-      setBooks(data.books || []);
-      setCheckouts(data.checkouts || []);
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data) {
+        setBooks(Array.isArray(data.books) ? data.books : []);
+        setCheckouts(Array.isArray(data.checkouts) ? data.checkouts : []);
+      }
     } catch (err) {
       console.error(err);
     } finally {
@@ -437,8 +456,8 @@ export function LibraryCatalogWidget({ token }: { token: string }) {
       if (res.ok) {
         fetchBooks();
       } else {
-        const d = await res.json();
-        alert(d.error);
+        const d = await res.json().catch(() => null);
+        alert(d?.error || `Checkout failed (HTTP ${res.status})`);
       }
     } catch (err) {
       alert('Error during checkout: ' + err);
@@ -460,6 +479,9 @@ export function LibraryCatalogWidget({ token }: { token: string }) {
       });
       if (res.ok) {
         fetchBooks();
+      } else {
+        const d = await res.json().catch(() => null);
+        alert(d?.error || `Return failed (HTTP ${res.status})`);
       }
     } catch (err) {
       alert('Error during return: ' + err);
@@ -470,9 +492,10 @@ export function LibraryCatalogWidget({ token }: { token: string }) {
 
   if (loading) return <div style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>Loading Library E-Books Catalog...</div>;
 
+  const normalizedQuery = searchQuery.toLowerCase();
   const filteredBooks = books.filter(b =>
-    b.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    b.author.toLowerCase().includes(searchQuery.toLowerCase())
+    (b.title || '').toLowerCase().includes(normalizedQuery) ||
+    (b.author || '').toLowerCase().includes(normalizedQuery)
   );
 
   return (
@@ -549,6 +572,7 @@ export function LibraryCatalogWidget({ token }: { token: string }) {
                       osc.connect(gain); gain.connect(ctx.destination);
                       osc.frequency.setValueAtTime(800, ctx.currentTime);
                       gain.gain.setValueAtTime(0.05, ctx.currentTime);
+                      osc.onended = () => { ctx.close().catch(() => {}); };
                       osc.start(); osc.stop(ctx.currentTime + 0.08);
                     } catch (e) {}
                     handleReturn(c.id);
@@ -601,8 +625,9 @@ export function QuizPerformanceChart({ token }: { token: string }) {
       const res = await fetch('/api/dashboard/stats', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json();
-      const list = data.marks || [];
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      const list = Array.isArray(data?.marks) ? data.marks : [];
       // Filter only QUIZ scores
       const quizMarks = list.filter((m: any) => m.examType === 'QUIZ');
       setMarks(quizMarks);
@@ -623,7 +648,8 @@ export function QuizPerformanceChart({ token }: { token: string }) {
 
   // Plot coordinates: map points to SVG viewport
   const points = marks.map((m, i) => {
-    const rate = (m.score / m.maxScore) * 100;
+    const rawRate = m.maxScore > 0 ? (m.score / m.maxScore) * 100 : 0;
+    const rate = Math.max(0, Math.min(100, Number.isFinite(rawRate) ? rawRate : 0));
     const x = padding + (i / Math.max(1, marks.length - 1)) * (width - padding * 2);
     const y = height - padding - (rate / 100) * (height - padding * 2);
     return { x, y, score: rate, date: new Date(m.date).toLocaleDateString() };
