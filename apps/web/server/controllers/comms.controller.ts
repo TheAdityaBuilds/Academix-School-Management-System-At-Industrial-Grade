@@ -2,13 +2,15 @@ import { Request, Response } from 'express';
 import prisma from '../db';
 import { AuthRequest } from '../middleware/auth';
 
+const SAFE_USER_SELECT = { id: true, name: true, email: true, role: true };
+
 // --- Multi-Channel Emergency Broadcast ---
 export async function broadcastEmergency(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Only admins can blast emergency broadcasts' });
 
-  const { message } = req.body;
-  if (!message) return res.status(400).json({ error: 'Message content is required' });
+  const { message } = req.body ?? {};
+  if (typeof message !== 'string' || !message.trim()) return res.status(400).json({ error: 'Message content is required' });
 
   try {
     const allUsers = await prisma.user.findMany({ select: { id: true, name: true, email: true } });
@@ -57,23 +59,31 @@ export async function bookMeeting(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'PARENT') return res.status(403).json({ error: 'Only parents can book consultations' });
 
-  const { studentId, teacherId, date, timeSlot } = req.body;
-  if (!studentId || !teacherId || !date || !timeSlot) {
+  const { studentId, teacherId, date, timeSlot } = req.body ?? {};
+  if (typeof studentId !== 'string' || !studentId.trim() || typeof teacherId !== 'string' || !teacherId.trim() || !date || typeof timeSlot !== 'string' || !timeSlot.trim()) {
     return res.status(400).json({ error: 'Missing reservation parameters' });
+  }
+
+  const targetDate = new Date(date);
+  if (Number.isNaN(targetDate.getTime())) {
+    return res.status(400).json({ error: 'Invalid meeting date' });
   }
 
   try {
     const parent = await prisma.parentProfile.findUnique({ where: { userId: user.id } });
     if (!parent) return res.status(404).json({ error: 'Parent not found' });
 
-    const targetDate = new Date(date);
+    const student = await prisma.studentProfile.findUnique({ where: { id: studentId.trim() } });
+    if (!student || student.parentId !== parent.id) {
+      return res.status(403).json({ error: 'Forbidden: You can only book meetings for your linked children' });
+    }
 
     // Double Booking Check: See if teacher already has a booked slot on this date/timeslot
     const conflict = await prisma.parentTeacherMeeting.findFirst({
       where: {
-        teacherId,
+        teacherId: teacherId.trim(),
         date: targetDate,
-        timeSlot,
+        timeSlot: timeSlot.trim(),
         status: 'BOOKED'
       }
     });
@@ -85,15 +95,15 @@ export async function bookMeeting(req: AuthRequest, res: Response) {
     const meeting = await prisma.parentTeacherMeeting.create({
       data: {
         parentId: parent.id,
-        teacherId,
-        studentId,
+        teacherId: teacherId.trim(),
+        studentId: student.id,
         date: targetDate,
-        timeSlot,
+        timeSlot: timeSlot.trim(),
         status: 'BOOKED'
       },
       include: {
-        teacher: { include: { user: true } },
-        student: { include: { user: true } }
+        teacher: { include: { user: { select: SAFE_USER_SELECT } } },
+        student: { include: { user: { select: SAFE_USER_SELECT } } }
       }
     });
 
@@ -122,7 +132,10 @@ export async function getMeetings(req: AuthRequest, res: Response) {
       if (!parent) return res.status(404).json({ error: 'Parent not found' });
       const list = await prisma.parentTeacherMeeting.findMany({
         where: { parentId: parent.id },
-        include: { teacher: { include: { user: true } }, student: { include: { user: true } } },
+        include: {
+          teacher: { include: { user: { select: SAFE_USER_SELECT } } },
+          student: { include: { user: { select: SAFE_USER_SELECT } } }
+        },
         orderBy: { date: 'asc' }
       });
       return res.json(list);
@@ -131,20 +144,25 @@ export async function getMeetings(req: AuthRequest, res: Response) {
       if (!teacher) return res.status(404).json({ error: 'Teacher not found' });
       const list = await prisma.parentTeacherMeeting.findMany({
         where: { teacherId: teacher.id },
-        include: { parent: { include: { user: true } }, student: { include: { user: true } } },
-        orderBy: { date: 'asc' }
-      });
-      return res.json(list);
-    } else {
-      const list = await prisma.parentTeacherMeeting.findMany({
         include: {
-          parent: { include: { user: true } },
-          teacher: { include: { user: true } },
-          student: { include: { user: true } }
+          parent: { include: { user: { select: SAFE_USER_SELECT } } },
+          student: { include: { user: { select: SAFE_USER_SELECT } } }
         },
         orderBy: { date: 'asc' }
       });
       return res.json(list);
+    } else if (user.role === 'ADMIN') {
+      const list = await prisma.parentTeacherMeeting.findMany({
+        include: {
+          parent: { include: { user: { select: SAFE_USER_SELECT } } },
+          teacher: { include: { user: { select: SAFE_USER_SELECT } } },
+          student: { include: { user: { select: SAFE_USER_SELECT } } }
+        },
+        orderBy: { date: 'asc' }
+      });
+      return res.json(list);
+    } else {
+      return res.status(403).json({ error: 'Forbidden: Insufficient privileges' });
     }
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
