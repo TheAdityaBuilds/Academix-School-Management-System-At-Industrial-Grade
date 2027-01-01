@@ -82,7 +82,18 @@ export function RbacMatrixConsole({ token }: WidgetProps) {
       </div>
 
       {msg && (
-        <div style={{ padding: '0.75rem', background: 'var(--success-glow)', border: '1px solid hsla(142,72%,45%,0.2)', color: 'var(--success)', fontSize: '0.8rem', borderRadius: '6px', marginBottom: '1.25rem', fontWeight: 500 }}>
+        <div
+          style={{
+            padding: '0.75rem',
+            background: msg.startsWith('❌') ? 'rgba(239, 68, 68, 0.12)' : 'var(--success-glow)',
+            border: msg.startsWith('❌') ? '1px solid rgba(239, 68, 68, 0.35)' : '1px solid hsla(142,72%,45%,0.2)',
+            color: msg.startsWith('❌') ? 'var(--danger, #ef4444)' : 'var(--success)',
+            fontSize: '0.8rem',
+            borderRadius: '6px',
+            marginBottom: '1.25rem',
+            fontWeight: 500
+          }}
+        >
           {msg}
         </div>
       )}
@@ -167,7 +178,8 @@ export function PtaAnnouncementsBoard({ token, role }: WidgetProps) {
       const res = await fetch('/api/comms/announcements', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json();
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
       if (Array.isArray(data)) setAnnouncements(data);
     } catch (err) {
       console.error(err);
