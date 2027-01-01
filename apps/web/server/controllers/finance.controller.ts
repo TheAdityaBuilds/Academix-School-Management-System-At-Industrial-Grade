@@ -3,9 +3,27 @@ import prisma from '../db';
 import { AuthRequest } from '../middleware/auth';
 
 export async function getStudentInvoices(req: AuthRequest, res: Response) {
+  const user = req.user;
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+
   const { studentId } = req.params;
 
   try {
+    if (user.role === 'STUDENT') {
+      const student = await prisma.studentProfile.findUnique({ where: { userId: user.id } });
+      if (!student || student.id !== studentId) {
+        return res.status(403).json({ error: 'Forbidden: You can only view your own invoices' });
+      }
+    } else if (user.role === 'PARENT') {
+      const parent = await prisma.parentProfile.findUnique({ where: { userId: user.id } });
+      const student = await prisma.studentProfile.findUnique({ where: { id: studentId } });
+      if (!parent || !student || student.parentId !== parent.id) {
+        return res.status(403).json({ error: 'Forbidden: You can only view invoices for your linked children' });
+      }
+    } else if (user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Forbidden: Insufficient privileges' });
+    }
+
     const invoices = await prisma.feeInvoice.findMany({
       where: { studentId },
       orderBy: { dueDate: 'asc' },
@@ -34,6 +52,15 @@ export async function payInvoice(req: AuthRequest, res: Response) {
 
     if (!invoice) {
       return res.status(404).json({ error: 'Invoice not found' });
+    }
+
+    if (user.role === 'PARENT') {
+      const parent = await prisma.parentProfile.findUnique({ where: { userId: user.id } });
+      if (!parent || invoice.student.parentId !== parent.id) {
+        return res.status(403).json({ error: 'Forbidden: You can only pay invoices for your linked children' });
+      }
+    } else if (user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Forbidden: Insufficient privileges' });
     }
 
     if (invoice.status === 'PAID') {
@@ -96,7 +123,7 @@ export async function getFinancialSummary(req: AuthRequest, res: Response) {
     const totalOverdue = await prisma.feeInvoice.aggregate({ where: { status: 'OVERDUE' }, _sum: { amount: true } });
 
     const allInvoices = await prisma.feeInvoice.findMany({
-      include: { student: { include: { user: true } } },
+      include: { student: { include: { user: { select: { id: true, name: true, email: true, role: true } } } } },
       orderBy: { dueDate: 'desc' },
       take: 20
     });
