@@ -10,8 +10,6 @@ interface EcosystemModuleModalProps {
 }
 
 export function EcosystemModuleModal({ app, onClose }: EcosystemModuleModalProps) {
-  if (!app) return null;
-
   const [activeTab, setActiveTab] = useState<'overview' | 'records' | 'create' | 'terminal'>('overview');
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -28,38 +26,54 @@ export function EcosystemModuleModal({ app, onClose }: EcosystemModuleModalProps
   const [filterQuery, setFilterQuery] = useState('');
 
   // Simulated live terminal stream
-  const [terminalLogs, setTerminalLogs] = useState<string[]>([
-    `[${new Date().toLocaleTimeString()}] Handshake initialized with EduOS telemetry daemon`,
-    `[${new Date().toLocaleTimeString()}] Subscribed to event bus for module: "${app.name}"`,
-    `[${new Date().toLocaleTimeString()}] Cryptographic verification: SHA-256 state hash verified`,
-  ]);
-
-  useEffect(() => {
-    fetchModuleData();
-  }, [app.name]);
-
-  const fetchModuleData = async () => {
-    try {
-      setLoading(true);
-      const token = localStorage.getItem('token') || '';
-      const res = await fetch(`/api/ecosystem/module-data?name=${encodeURIComponent(app.name)}&category=${encodeURIComponent(app.cat)}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
-        addTerminalLog(`Retrieved synchronized registry dataset (${json.records?.length || 0} active records)`);
-      }
-    } catch (err) {
-      console.warn('Failed to fetch module data from backend:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [terminalLogs, setTerminalLogs] = useState<string[]>([]);
 
   const addTerminalLog = (msg: string) => {
     setTerminalLogs(prev => [...prev.slice(-30), `[${new Date().toLocaleTimeString()}] ${msg}`]);
   };
+
+  useEffect(() => {
+    if (!app) return;
+    setActionMsg(null);
+    setTerminalLogs([
+      `[${new Date().toLocaleTimeString()}] Handshake initialized with EduOS telemetry daemon`,
+      `[${new Date().toLocaleTimeString()}] Subscribed to event bus for module: "${app.name}"`,
+      `[${new Date().toLocaleTimeString()}] Cryptographic verification: SHA-256 state hash verified`,
+    ]);
+
+    let cancelled = false;
+    const fetchModuleData = async () => {
+      try {
+        setLoading(true);
+        const token = localStorage.getItem('token') || '';
+        const res = await fetch(`/api/ecosystem/module-data?name=${encodeURIComponent(app.name)}&category=${encodeURIComponent(app.cat)}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const json = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (res.ok && json) {
+          setData(json);
+          addTerminalLog(`Retrieved synchronized registry dataset (${Array.isArray(json.records) ? json.records.length : 0} active records)`);
+        } else {
+          setActionMsg({ text: json?.error || `Failed to load module data (HTTP ${res.status})`, type: 'error' });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('Failed to fetch module data from backend:', err);
+          setActionMsg({ text: 'Network error loading module data', type: 'error' });
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    fetchModuleData();
+    return () => {
+      cancelled = true;
+    };
+  }, [app?.name, app?.cat]);
+
+  if (!app) return null;
 
   const handleExecuteAction = async (actionId: string, actionLabel: string) => {
     try {
@@ -77,16 +91,16 @@ export function EcosystemModuleModal({ app, onClose }: EcosystemModuleModalProps
           actionId,
         }),
       });
-      const result = await res.json();
+      const result = await res.json().catch(() => null);
       if (res.ok) {
         setActionMsg({
           text: `Action "${actionLabel}" executed successfully!`,
-          receipt: result.receipt,
+          receipt: result?.receipt,
           type: 'success',
         });
-        addTerminalLog(`Dispatched command: ${actionId} -> Receipt: ${result.receipt}`);
+        addTerminalLog(`Dispatched command: ${actionId} -> Receipt: ${result?.receipt || 'OK'}`);
       } else {
-        setActionMsg({ text: result.error || 'Execution failed', type: 'error' });
+        setActionMsg({ text: result?.error || `Execution failed (HTTP ${res.status})`, type: 'error' });
       }
     } catch (err: any) {
       setActionMsg({ text: err.message || 'Network error executing action', type: 'error' });
@@ -101,6 +115,7 @@ export function EcosystemModuleModal({ app, onClose }: EcosystemModuleModalProps
 
     try {
       setFormSubmitting(true);
+      setActionMsg(null);
       const token = localStorage.getItem('token') || '';
       const res = await fetch('/api/ecosystem/create-record', {
         method: 'POST',
@@ -116,9 +131,9 @@ export function EcosystemModuleModal({ app, onClose }: EcosystemModuleModalProps
           value: formValue || 'Configured',
         }),
       });
-      const result = await res.json();
-      if (res.ok && result.record) {
-        if (data && data.records) {
+      const result = await res.json().catch(() => null);
+      if (res.ok && result?.record) {
+        if (data && Array.isArray(data.records)) {
           setData({
             ...data,
             records: [result.record, ...data.records],
@@ -133,6 +148,8 @@ export function EcosystemModuleModal({ app, onClose }: EcosystemModuleModalProps
         setFormMetric('');
         setFormValue('');
         setActiveTab('records');
+      } else {
+        setActionMsg({ text: result?.error || `Failed to create record (HTTP ${res.status})`, type: 'error' });
       }
     } catch (err: any) {
       setActionMsg({ text: err.message || 'Failed to submit record', type: 'error' });
