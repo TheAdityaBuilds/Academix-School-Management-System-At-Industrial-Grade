@@ -40,14 +40,23 @@ export async function createLeaveRequest(req: AuthRequest, res: Response) {
   }
 
   try {
+    const parsedStart = new Date(startDate);
+    const parsedEnd = new Date(endDate);
+    if (Number.isNaN(parsedStart.getTime()) || Number.isNaN(parsedEnd.getTime())) {
+      return res.status(400).json({ error: 'startDate and endDate must be valid dates' });
+    }
+    if (parsedEnd.getTime() < parsedStart.getTime()) {
+      return res.status(400).json({ error: 'endDate cannot be earlier than startDate' });
+    }
+
     const teacher = await prisma.teacherProfile.findUnique({ where: { userId: user.id } });
     if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
 
     const request = await prisma.leaveRequest.create({
       data: {
         teacherId: teacher.id,
-        startDate: new Date(startDate),
-        endDate: new Date(endDate),
+        startDate: parsedStart,
+        endDate: parsedEnd,
         reason,
         status: 'PENDING',
       }
@@ -83,10 +92,13 @@ export async function updateLeaveStatus(req: AuthRequest, res: Response) {
   }
 
   try {
+    const existing = await prisma.leaveRequest.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'Leave request not found' });
+
     const leave = await prisma.leaveRequest.update({
       where: { id },
       data: { status },
-      include: { teacher: { include: { user: true } } }
+      include: { teacher: { include: { user: { select: { id: true, name: true, email: true, role: true } } } } }
     });
 
     // Notify teacher
@@ -226,6 +238,9 @@ export async function updateMaintenanceStatus(req: AuthRequest, res: Response) {
   }
 
   try {
+    const existing = await prisma.maintenanceTicket.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'Maintenance ticket not found' });
+
     const ticket = await prisma.maintenanceTicket.update({
       where: { id },
       data: { status },
@@ -253,7 +268,7 @@ export async function getCafeteriaOrders(req: AuthRequest, res: Response) {
   try {
     if (user.role === 'ADMIN') {
       const orders = await prisma.cafeteriaOrder.findMany({
-        include: { student: { include: { user: true } } },
+        include: { student: { include: { user: { select: { id: true, name: true, email: true, role: true } } } } },
         orderBy: { orderDate: 'desc' }
       });
       return res.json(orders);
@@ -277,9 +292,13 @@ export async function createCafeteriaOrder(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'STUDENT') return res.status(403).json({ error: 'Only students can pre-order lunch' });
 
-  const { itemNames, totalPrice } = req.body;
-  if (!itemNames || !totalPrice) {
+  const { itemNames, totalPrice } = req.body ?? {};
+  if (!itemNames || totalPrice === undefined || totalPrice === null) {
     return res.status(400).json({ error: 'Missing parameters' });
+  }
+  const parsedPrice = typeof totalPrice === 'boolean' ? Number.NaN : Number(totalPrice);
+  if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+    return res.status(400).json({ error: 'totalPrice must be a positive finite number' });
   }
 
   try {
@@ -290,7 +309,7 @@ export async function createCafeteriaOrder(req: AuthRequest, res: Response) {
       data: {
         studentId: student.id,
         itemNames,
-        totalPrice: parseFloat(totalPrice),
+        totalPrice: Math.round(parsedPrice * 100) / 100,
         status: 'ORDERED',
       }
     });
@@ -332,17 +351,21 @@ export async function createExpense(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Only admins can record expenses' });
 
-  const { amount, category, description } = req.body;
-  if (!amount || !category || !description) {
+  const { amount, category, description } = req.body ?? {};
+  if (amount === undefined || amount === null || typeof category !== 'string' || !category.trim() || typeof description !== 'string' || !description.trim()) {
     return res.status(400).json({ error: 'Missing parameters' });
+  }
+  const parsedAmount = typeof amount === 'boolean' ? Number.NaN : Number(amount);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    return res.status(400).json({ error: 'Expense amount must be a positive finite number' });
   }
 
   try {
     const expense = await prisma.expense.create({
       data: {
-        amount: parseFloat(amount),
-        category,
-        description,
+        amount: Math.round(parsedAmount * 100) / 100,
+        category: category.trim(),
+        description: description.trim(),
       }
     });
 
