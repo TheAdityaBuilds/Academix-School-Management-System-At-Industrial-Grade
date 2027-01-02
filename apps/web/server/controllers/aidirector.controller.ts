@@ -7,10 +7,10 @@ export async function executeAICommand(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Only administrators can delegate execution authority to AI' });
 
-  const { command } = req.body;
-  if (!command) return res.status(400).json({ error: 'Command text is required' });
+  const { command } = req.body ?? {};
+  if (typeof command !== 'string' || !command.trim()) return res.status(400).json({ error: 'Command text is required' });
 
-  const prompt = command.toLowerCase();
+  const prompt = command.trim().toLowerCase();
   const trace: string[] = [];
 
   try {
@@ -46,15 +46,25 @@ export async function executeAICommand(req: AuthRequest, res: Response) {
           }
         });
 
+        const winningIds = new Set(Object.values(lowestQuotesMap).map(q => q.id));
         let approvedCount = 0;
-        for (const q of Object.values(lowestQuotesMap)) {
-          await prisma.procurementQuote.update({
-            where: { id: q.id },
-            data: { status: 'APPROVED' }
-          });
-          approvedCount++;
+        let rejectedCount = 0;
+        for (const q of quotes) {
+          if (winningIds.has(q.id)) {
+            await prisma.procurementQuote.update({
+              where: { id: q.id },
+              data: { status: 'APPROVED' }
+            });
+            approvedCount++;
+          } else {
+            await prisma.procurementQuote.update({
+              where: { id: q.id },
+              data: { status: 'REJECTED' }
+            });
+            rejectedCount++;
+          }
         }
-        trace.push(`[AI Autopilot] Approved ${approvedCount} lowest-priced procurement bids. Rejected sub-optimal vendor rates.`);
+        trace.push(`[AI Autopilot] Approved ${approvedCount} lowest-priced procurement bids. Rejected ${rejectedCount} sub-optimal vendor rates.`);
       } else {
         trace.push(`[AI Autopilot] No pending procurement bids to evaluate.`);
       }
