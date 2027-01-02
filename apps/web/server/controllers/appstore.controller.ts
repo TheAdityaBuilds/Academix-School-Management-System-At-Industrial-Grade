@@ -22,6 +22,9 @@ export async function installPackage(req: AuthRequest, res: Response) {
 
   const { id } = req.params;
   try {
+    const existing = await prisma.appPackage.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'App package not found' });
+
     const pkg = await prisma.appPackage.update({
       where: { id },
       data: { isInstalled: true }
@@ -48,6 +51,9 @@ export async function uninstallPackage(req: AuthRequest, res: Response) {
 
   const { id } = req.params;
   try {
+    const existing = await prisma.appPackage.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'App package not found' });
+
     const pkg = await prisma.appPackage.update({
       where: { id },
       data: { isInstalled: false }
@@ -74,18 +80,26 @@ export async function uninstallPackage(req: AuthRequest, res: Response) {
 
 // --- Configure / Save Instance data ---
 export async function saveInstanceConfig(req: AuthRequest, res: Response) {
-  const { packageId, configData } = req.body;
-  if (!packageId || !configData) return res.status(400).json({ error: 'Package ID and Configuration telemetry data are required' });
+  const user = req.user;
+  if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin access required' });
+
+  const { packageId, configData } = req.body ?? {};
+  if (typeof packageId !== 'string' || !packageId.trim() || !configData || typeof configData !== 'object' || Array.isArray(configData)) {
+    return res.status(400).json({ error: 'Package ID and Configuration telemetry object are required' });
+  }
 
   try {
+    const pkg = await prisma.appPackage.findUnique({ where: { id: packageId.trim() } });
+    if (!pkg) return res.status(404).json({ error: 'App package not found' });
+
     // Delete old configurations for this app (singleton instance setup)
     await prisma.appInstance.deleteMany({
-      where: { packageId }
+      where: { packageId: pkg.id }
     });
 
     const instance = await prisma.appInstance.create({
       data: {
-        packageId,
+        packageId: pkg.id,
         configData: JSON.stringify(configData)
       }
     });
@@ -101,17 +115,19 @@ export async function createAppFromPrompt(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Only admins can compile custom modules' });
 
-  const { prompt } = req.body;
-  if (!prompt) return res.status(400).json({ error: 'Feature specification prompt details required' });
+  const { prompt } = req.body ?? {};
+  if (typeof prompt !== 'string' || !prompt.trim()) return res.status(400).json({ error: 'Feature specification prompt details required' });
+  const trimmedPrompt = prompt.trim();
 
   try {
     // Dynamic App Schema Compiler logic: parses user description and builds fields schema
-    const name = prompt.split(' ').slice(0, 3).map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') + ' Module';
-    const cleanName = name.replace(/[^a-zA-Z0-9 ]/g, '');
+    const name = trimmedPrompt.split(/\s+/).slice(0, 3).map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') + ' Module';
+    const cleanName = name.replace(/[^a-zA-Z0-9 ]/g, '').trim() || 'Custom Module';
 
     // Mocks schema properties based on words
-    const category = prompt.toLowerCase().includes('money') || prompt.toLowerCase().includes('pay') ? 'ERP' :
-                     prompt.toLowerCase().includes('bus') || prompt.toLowerCase().includes('room') ? 'LOGISTICS' : 'ACADEMIC';
+    const lowerPrompt = trimmedPrompt.toLowerCase();
+    const category = lowerPrompt.includes('money') || lowerPrompt.includes('pay') ? 'ERP' :
+                     lowerPrompt.includes('bus') || lowerPrompt.includes('room') ? 'LOGISTICS' : 'ACADEMIC';
 
     const fields = [
       { label: 'Asset Identifier Tag', name: 'assetTag', type: 'text', placeholder: 'e.g. LCK-203' },
