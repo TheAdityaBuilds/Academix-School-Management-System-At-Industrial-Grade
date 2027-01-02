@@ -149,7 +149,7 @@ export async function getDashboardStats(req: AuthRequest, res: Response) {
         stats: {
           attendanceRate: Math.round(attendanceRate),
           unpaidInvoicesCount: feeInvoices.filter(i => i.status !== 'PAID').length,
-          recentGrade: marks[0]?.score ? `${marks[0].score}/${marks[0].maxScore}` : 'N/A',
+          recentGrade: marks[0]?.score !== undefined && marks[0]?.score !== null ? `${marks[0].score}/${marks[0].maxScore}` : 'N/A',
         },
         attendance,
         marks,

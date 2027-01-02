@@ -57,8 +57,12 @@ export async function scanPlagiarism(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'STUDENT') return res.status(403).json({ error: 'Only students can submit assignments' });
 
-  const { title, text } = req.body;
-  if (!title || !text) return res.status(400).json({ error: 'Title and content text are required' });
+  const { title, text } = req.body ?? {};
+  if (typeof title !== 'string' || !title.trim() || typeof text !== 'string' || !text.trim()) {
+    return res.status(400).json({ error: 'Title and content text are required' });
+  }
+  const trimmedTitle = title.trim();
+  const trimmedText = text.trim();
 
   try {
     const student = await prisma.studentProfile.findUnique({ where: { userId: user.id } });
@@ -67,12 +71,12 @@ export async function scanPlagiarism(req: AuthRequest, res: Response) {
     // Simulated scanner math
     const matchRate = parseFloat((Math.random() * 25).toFixed(1)); // 0% - 25% match
     const aiRate = parseFloat((Math.random() * 40).toFixed(1));    // 0% - 40% AI rate
-    const report = `Plagiarism Check Result: ${matchRate}% match with internet assets. AI Writing Probability: ${aiRate}%. Text analyzed: ${text.slice(0, 100)}...`;
+    const report = `Plagiarism Check Result: ${matchRate}% match with internet assets. AI Writing Probability: ${aiRate}%. Text analyzed: ${trimmedText.slice(0, 100)}...`;
 
     const submission = await prisma.assignmentSubmission.create({
       data: {
         studentId: student.id,
-        title,
+        title: trimmedTitle,
         filePath: 'assignment_doc.pdf',
         matchRate,
         aiRate,
@@ -99,12 +103,14 @@ export async function getSubmissions(req: AuthRequest, res: Response) {
         orderBy: { createdAt: 'desc' }
       });
       return res.json(list);
-    } else {
+    } else if (user.role === 'ADMIN' || user.role === 'TEACHER') {
       const list = await prisma.assignmentSubmission.findMany({
-        include: { student: { include: { user: true } } },
+        include: { student: { include: { user: { select: { id: true, name: true, email: true, role: true } } } } },
         orderBy: { createdAt: 'desc' }
       });
       return res.json(list);
+    } else {
+      return res.status(403).json({ error: 'Forbidden: Insufficient privileges' });
     }
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
@@ -213,8 +219,15 @@ export async function getLearningPath(req: AuthRequest, res: Response) {
     if (!student) return res.status(404).json({ error: 'Student not found' });
 
     // Check subjects where student has low score
-    const marks = student.marks;
-    const lowSubjects = marks.filter(m => (m.score / m.maxScore) < 0.8).map(m => m.subject.name);
+    const marks = student.marks || [];
+    const validMarks = marks.filter(m => m.maxScore > 0);
+    const lowSubjects = validMarks
+      .filter(m => (m.score / m.maxScore) < 0.8)
+      .map(m => m.subject?.name || 'General');
+
+    const gpaScore = validMarks.length > 0
+      ? Number(((validMarks.reduce((acc, m) => acc + Math.max(0, Math.min(1, m.score / m.maxScore)), 0) / validMarks.length) * 4.0).toFixed(2))
+      : 0;
 
     let recommendations: string[] = [];
     if (lowSubjects.length === 0) {
@@ -228,7 +241,7 @@ export async function getLearningPath(req: AuthRequest, res: Response) {
       });
     }
 
-    return res.json({ gpaScore: 3.9, recommendations });
+    return res.json({ gpaScore, recommendations });
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
   }
