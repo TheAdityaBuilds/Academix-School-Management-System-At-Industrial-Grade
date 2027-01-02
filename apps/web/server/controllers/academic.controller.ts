@@ -2,6 +2,9 @@ import { Request, Response } from 'express';
 import prisma from '../db';
 import { AuthRequest } from '../middleware/auth';
 
+const SAFE_USER_SELECT = { id: true, name: true, email: true, role: true };
+const VALID_ATTENDANCE_STATUSES = new Set(['PRESENT', 'ABSENT', 'LATE', 'EXCUSED']);
+
 export async function getClasses(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
@@ -10,7 +13,7 @@ export async function getClasses(req: AuthRequest, res: Response) {
     if (user.role === 'ADMIN') {
       const classes = await prisma.class.findMany({
         include: {
-          teacher: { include: { user: true } },
+          teacher: { include: { user: { select: SAFE_USER_SELECT } } },
           _count: { select: { students: true } }
         }
       });
@@ -62,15 +65,25 @@ export async function getClassStudents(req: AuthRequest, res: Response) {
 export async function markAttendance(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
-  const { classId, date, attendanceRecords } = req.body; 
+  const { classId, date, attendanceRecords } = req.body ?? {}; 
 
-  if (!classId || !date || !Array.isArray(attendanceRecords)) {
+  if (typeof classId !== 'string' || !classId.trim() || !date || !Array.isArray(attendanceRecords) || attendanceRecords.length === 0) {
     return res.status(400).json({ error: 'Missing parameters' });
   }
 
-  try {
-    const formattedDate = new Date(date);
+  const formattedDate = new Date(date);
+  if (Number.isNaN(formattedDate.getTime())) {
+    return res.status(400).json({ error: 'Invalid attendance date' });
+  }
 
+  for (let i = 0; i < attendanceRecords.length; i++) {
+    const rec = attendanceRecords[i];
+    if (!rec || typeof rec.studentId !== 'string' || !rec.studentId.trim() || typeof rec.status !== 'string' || !VALID_ATTENDANCE_STATUSES.has(rec.status)) {
+      return res.status(400).json({ error: `Invalid attendance record at index ${i}` });
+    }
+  }
+
+  try {
     const operations = attendanceRecords.map(record => {
       return prisma.attendance.create({
         data: {
@@ -123,24 +136,30 @@ export async function submitMark(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
-  const { studentId, subjectId, examType, score, maxScore } = req.body;
+  const { studentId, subjectId, examType, score, maxScore } = req.body ?? {};
 
-  if (!studentId || !subjectId || !examType || score === undefined || !maxScore) {
+  if (typeof studentId !== 'string' || !studentId.trim() || typeof subjectId !== 'string' || !subjectId.trim() || typeof examType !== 'string' || !examType.trim() || score === undefined || score === null || maxScore === undefined || maxScore === null) {
     return res.status(400).json({ error: 'Missing parameters' });
+  }
+
+  const parsedScore = typeof score === 'boolean' ? Number.NaN : Number(score);
+  const parsedMaxScore = typeof maxScore === 'boolean' ? Number.NaN : Number(maxScore);
+  if (!Number.isFinite(parsedScore) || parsedScore < 0 || !Number.isFinite(parsedMaxScore) || parsedMaxScore <= 0 || parsedScore > parsedMaxScore) {
+    return res.status(400).json({ error: 'score must be a finite number in [0, maxScore] and maxScore must be positive' });
   }
 
   try {
     const mark = await prisma.mark.create({
       data: {
-        studentId,
-        subjectId,
-        examType,
-        score: parseFloat(score),
-        maxScore: parseFloat(maxScore),
+        studentId: studentId.trim(),
+        subjectId: subjectId.trim(),
+        examType: examType.trim(),
+        score: parsedScore,
+        maxScore: parsedMaxScore,
         date: new Date(),
       },
       include: {
-        student: { include: { user: true } },
+        student: { include: { user: { select: SAFE_USER_SELECT } } },
         subject: true,
       }
     });
