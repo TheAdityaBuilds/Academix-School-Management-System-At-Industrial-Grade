@@ -2,16 +2,19 @@ import { Request, Response } from 'express';
 import prisma from '../db';
 import { AuthRequest } from '../middleware/auth';
 
+const SAFE_USER_SELECT = { id: true, name: true, email: true, role: true };
+const VALID_INCIDENT_STATUSES = new Set(['PENDING', 'ESCALATED', 'RESOLVED']);
+
 // --- Biometric Access Log Parser ---
 export async function uploadBiometricCSV(req: AuthRequest, res: Response) {
   const user = req.user;
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Admin permission required to parse logs' });
 
-  const { csvText } = req.body;
-  if (!csvText) return res.status(400).json({ error: 'CSV file text stream is required' });
+  const { csvText } = req.body ?? {};
+  if (typeof csvText !== 'string' || !csvText.trim()) return res.status(400).json({ error: 'CSV file text stream is required' });
 
   try {
-    const lines = csvText.split('\n');
+    const lines = csvText.split(/\r?\n/);
     let importedCount = 0;
 
     for (const line of lines) {
@@ -32,6 +35,7 @@ export async function uploadBiometricCSV(req: AuthRequest, res: Response) {
       if (!student) continue;
 
       const logTimestamp = new Date(timeStr);
+      if (Number.isNaN(logTimestamp.getTime())) continue;
 
       // Create Biometric Log
       await prisma.biometricLog.create({
@@ -47,8 +51,10 @@ export async function uploadBiometricCSV(req: AuthRequest, res: Response) {
       const status = (hour < 8 || (hour === 8 && logTimestamp.getMinutes() <= 30)) ? 'PRESENT' : 'LATE';
 
       // Check if attendance already recorded for this student on this day
-      const startOfDay = new Date(logTimestamp.setHours(0,0,0,0));
-      const endOfDay = new Date(logTimestamp.setHours(23,59,59,999));
+      const startOfDay = new Date(logTimestamp);
+      startOfDay.setHours(0, 0, 0, 0);
+      const endOfDay = new Date(logTimestamp);
+      endOfDay.setHours(23, 59, 59, 999);
 
       const existingAtt = await prisma.attendance.findFirst({
         where: {
@@ -90,9 +96,14 @@ export async function uploadBiometricCSV(req: AuthRequest, res: Response) {
 }
 
 export async function getBiometricLogs(req: AuthRequest, res: Response) {
+  const user = req.user;
+  if (!user || !['ADMIN', 'TEACHER'].includes(user.role)) {
+    return res.status(403).json({ error: 'Forbidden: Faculty or admin access required' });
+  }
+
   try {
     const list = await prisma.biometricLog.findMany({
-      include: { student: { include: { user: true } } },
+      include: { student: { include: { user: { select: SAFE_USER_SELECT } } } },
       orderBy: { timestamp: 'desc' },
       take: 30
     });
@@ -156,19 +167,38 @@ export async function getDisciplinaryIncidents(req: AuthRequest, res: Response) 
       if (!student) return res.status(404).json({ error: 'Student not found' });
       const list = await prisma.disciplinaryIncident.findMany({
         where: { studentId: student.id },
-        include: { teacher: { include: { user: true } } },
+        include: { teacher: { include: { user: { select: SAFE_USER_SELECT } } } },
         orderBy: { createdAt: 'desc' }
       });
       return res.json(list);
-    } else {
+    } else if (user.role === 'PARENT') {
+      const parent = await prisma.parentProfile.findUnique({
+        where: { userId: user.id },
+        include: { children: true }
+      });
+      if (!parent) return res.status(404).json({ error: 'Parent not found' });
+      const childIds = (parent.children || []).map((c: any) => c.id);
+      if (childIds.length === 0) return res.json([]);
       const list = await prisma.disciplinaryIncident.findMany({
+        where: { studentId: { in: childIds } },
         include: {
-          student: { include: { user: true } },
-          teacher: { include: { user: true } }
+          student: { include: { user: { select: SAFE_USER_SELECT } } },
+          teacher: { include: { user: { select: SAFE_USER_SELECT } } }
         },
         orderBy: { createdAt: 'desc' }
       });
       return res.json(list);
+    } else if (user.role === 'ADMIN' || user.role === 'TEACHER') {
+      const list = await prisma.disciplinaryIncident.findMany({
+        include: {
+          student: { include: { user: { select: SAFE_USER_SELECT } } },
+          teacher: { include: { user: { select: SAFE_USER_SELECT } } }
+        },
+        orderBy: { createdAt: 'desc' }
+      });
+      return res.json(list);
+    } else {
+      return res.status(403).json({ error: 'Forbidden' });
     }
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
@@ -180,13 +210,22 @@ export async function updateIncidentStatus(req: AuthRequest, res: Response) {
   if (!user || user.role !== 'ADMIN') return res.status(403).json({ error: 'Access denied' });
 
   const { id } = req.params;
-  const { status, actionTaken } = req.body; // PENDING, ESCALATED, RESOLVED
+  const { status, actionTaken } = req.body ?? {}; // PENDING, ESCALATED, RESOLVED
+  if (typeof status !== 'string' || !VALID_INCIDENT_STATUSES.has(status)) {
+    return res.status(400).json({ error: 'status must be PENDING, ESCALATED, or RESOLVED' });
+  }
 
   try {
+    const existing = await prisma.disciplinaryIncident.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'Disciplinary incident not found' });
+
     const incident = await prisma.disciplinaryIncident.update({
       where: { id },
-      data: { status, actionTaken },
-      include: { student: { include: { user: true } } }
+      data: {
+        status,
+        ...(typeof actionTaken === 'string' && actionTaken.trim() ? { actionTaken: actionTaken.trim() } : {})
+      },
+      include: { student: { include: { user: { select: SAFE_USER_SELECT } } } }
     });
 
     // Notify parent if escalated
